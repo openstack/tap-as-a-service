@@ -14,9 +14,9 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
-
 from sqlalchemy.orm import exc
 
+from neutron.common import utils as n_utils
 from neutron.db.models import segment
 from neutron_lib import constants
 from neutron_lib.db import api as db_api
@@ -25,6 +25,7 @@ from neutron_lib.db import utils as db_utils
 from neutron_lib.exceptions import taas as taas_exc
 from neutron_lib.plugins import directory
 from oslo_config import cfg
+from oslo_db import exception as db_exc
 from oslo_log import log as logging
 from oslo_utils import uuidutils
 
@@ -148,21 +149,33 @@ class Taas_db_Mixin(taas_extension.TaasPluginBase):
             context.session.add(taas_model.TapIdAssociation(
                 taas_id=_id))
 
-    def _allocate_taas_id_with_tap_service_id(self, context, tap_service_id):
+    def _get_random_free_taas_id(self, context):
         query = context.session.query(taas_model.TapIdAssociation).filter_by(
-            tap_service_id=None).first()
-        if not query:
+            tap_service_id=None)
+        rand_func = n_utils.get_sql_random_method(
+            context.session.bind.dialect.name)
+        if rand_func:
+            query = query.order_by(rand_func())
+        return query.first()
+
+    def _allocate_taas_id_with_tap_service_id(self, context, tap_service_id):
+        allocation = self._get_random_free_taas_id(context)
+        if not allocation:
             self._rebuild_taas_id_allocation_range(context)
             # try again
-            query = context.session.query(
-                taas_model.TapIdAssociation).filter_by(
-                    tap_service_id=None).first()
+            allocation = self._get_random_free_taas_id(context)
 
-        if query:
-            query.update({"tap_service_id": tap_service_id})
-            return query
-        # not found
-        raise taas_exc.TapServiceLimitReached()
+        if not allocation:
+            raise taas_exc.TapServiceLimitReached()
+
+        updated = context.session.query(
+            taas_model.TapIdAssociation).filter_by(
+                taas_id=allocation.taas_id, tap_service_id=None).update(
+                    {"tap_service_id": tap_service_id})
+        if not updated:
+            raise db_exc.RetryRequest(
+                exc.StaleDataError("TaaS ID was allocated by another request"))
+        return allocation
 
     @db_api.retry_if_session_inactive()
     @db_api.CONTEXT_WRITER

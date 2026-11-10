@@ -13,14 +13,22 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+from concurrent import futures
+import threading
+from unittest import mock
+
 from neutron.tests.unit import testlib_api
 
 from neutron_lib import context
+from neutron_lib.db import api as db_api
 from neutron_lib.exceptions import taas as taas_exc
 
+from oslo_config import cfg
 from oslo_utils import importutils
 from oslo_utils import uuidutils
 
+from neutron_taas.common import config
+from neutron_taas.db.models import taas as taas_model
 from neutron_taas.db import taas_db
 
 
@@ -228,3 +236,95 @@ class TaaSDbTestCase(testlib_api.SqlTestCase):
         self._delete_tap_flow(tf['id'])
         self.assertRaises(taas_exc.TapFlowNotFound,
                           self._get_tap_flow, tf['id'])
+
+
+class TapIdAllocationTestCase(testlib_api.SqlTestCase):
+
+    def setUp(self):
+        super().setUp()
+        config.register()
+        cfg.CONF.set_override('vlan_range_start', 3900, group='taas')
+        cfg.CONF.set_override('vlan_range_end', 3908, group='taas')
+        self.mixin = taas_db.Taas_db_Mixin()
+
+    def _create_service(self):
+        return self.mixin.create_tap_service(context.get_admin_context(), {
+            'tap_service': {
+                'name': 'test-service',
+                'tenant_id': 'test-project',
+                'description': '',
+                'port_id': _uuid()}})
+
+    def test_allocate_from_empty_pool(self):
+        service = self._create_service()
+        association = self.mixin.create_tap_id_association(
+            context.get_admin_context(), service['id'])
+        self.assertEqual(service['id'], association['tap_service_id'])
+        self.assertIn(association['taas_id'], range(3900, 3908))
+
+    def test_allocate_exhausted_pool(self):
+        associations = []
+        for _ in range(8):
+            service = self._create_service()
+            associations.append(self.mixin.create_tap_id_association(
+                context.get_admin_context(), service['id']))
+        self.assertEqual(set(range(3900, 3908)),
+                         {item['taas_id'] for item in associations})
+        service = self._create_service()
+        self.assertRaises(
+            taas_exc.TapServiceLimitReached,
+            self.mixin.create_tap_id_association,
+            context.get_admin_context(), service['id'])
+
+    def test_allocate_claimed_id_retries(self):
+        first_service = self._create_service()
+        first = self.mixin.create_tap_id_association(
+            context.get_admin_context(), first_service['id'])
+        second_service = self._create_service()
+        stale = taas_model.TapIdAssociation(taas_id=first['taas_id'])
+        select_free = self.mixin._get_random_free_taas_id
+
+        def select(ctx):
+            # Simulate an ID claimed after the free entries were read.
+            return stale if choose.call_count == 1 else select_free(ctx)
+
+        with mock.patch.object(self.mixin, '_get_random_free_taas_id',
+                               side_effect=select) as choose:
+            second = self.mixin.create_tap_id_association(
+                context.get_admin_context(), second_service['id'])
+
+        self.assertEqual(2, choose.call_count)
+        self.assertNotEqual(first['taas_id'], second['taas_id'])
+        self.assertEqual(second_service['id'], second['tap_service_id'])
+        ctx = context.get_admin_context()
+        with db_api.CONTEXT_READER.using(ctx):
+            stored = ctx.session.query(taas_model.TapIdAssociation).filter_by(
+                taas_id=first['taas_id']).one()
+            self.assertEqual(first_service['id'], stored.tap_service_id)
+
+
+class TapIdAllocationMySQLTestCase(testlib_api.MySQLTestCaseMixin,
+                                 TapIdAllocationTestCase):
+
+    def test_concurrent_allocations(self):
+        ctx = context.get_admin_context()
+        with db_api.CONTEXT_WRITER.using(ctx):
+            self.mixin._rebuild_taas_id_allocation_range(ctx)
+
+        services = [self._create_service() for _ in range(8)]
+        barrier = threading.Barrier(4, timeout=30)
+
+        def allocate(service):
+            barrier.wait()
+            return self.mixin.create_tap_id_association(
+                context.get_admin_context(), service['id'])
+
+        with futures.ThreadPoolExecutor(max_workers=4) as executor:
+            associations = list(executor.map(allocate, services))
+
+        self.assertEqual(8, len({a['taas_id'] for a in associations}))
+        with db_api.CONTEXT_READER.using(ctx):
+            stored = ctx.session.query(taas_model.TapIdAssociation).all()
+            self.assertEqual(
+                {a['tap_service_id']: a['taas_id'] for a in associations},
+                {a.tap_service_id: a.taas_id for a in stored})
