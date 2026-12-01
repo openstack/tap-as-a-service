@@ -1,0 +1,9 @@
+---
+other:
+  - |
+    Removed the unused ``taas-i40e-sysfs.filters`` rootwrap filter file
+    and its packaging. Since the SR-IOV sysfs commands are executed
+    through ``neutron.privileged`` (oslo.privsep) via
+    ``neutron.agent.linux.utils.execute(..., privsep_exec=True)``,
+    the rootwrap filter is no longer needed. The ``i40e_sysfs_command``
+    script is still used and executed by the privsep daemon.

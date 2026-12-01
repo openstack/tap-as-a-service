@@ -42,11 +42,6 @@ packages = [
     "neutron_taas",
 ]
 
-[tool.setuptools.data-files]
-"etc/neutron/rootwrap.d" = [
-    "etc/neutron/rootwrap.d/taas-i40e-sysfs.filters",
-]
-
 [project.scripts]
 i40e_sysfs_command = "neutron_taas.cmd.i40e_sysfs_cmd:main"
 
