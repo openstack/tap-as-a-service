@@ -9,14 +9,13 @@ authors = [
     {name = "OpenStack", email = "openstack-discuss@lists.openstack.org"},
 ]
 readme = {file = "README.rst", content-type = "text/x-rst"}
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
 dynamic = ["version", "dependencies"]
 requires-python = ">=3.10"
 classifiers = [
   "Environment :: OpenStack",
   "Intended Audience :: Information Technology",
   "Intended Audience :: System Administrators",
-  "License :: OSI Approved :: Apache Software License",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python",
   "Programming Language :: Python :: 3",
@@ -37,10 +36,8 @@ exclude_dirs = ['neutron_taas/tests']
 # B110 Try, Except, Pass detected
 skips = ['B110']
 
-[tool.setuptools]
-packages = [
-    "neutron_taas",
-]
+[tool.setuptools.packages.find]
+include = ["neutron_taas*"]
 
 [project.scripts]
 i40e_sysfs_command = "neutron_taas.cmd.i40e_sysfs_cmd:main"
